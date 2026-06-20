@@ -122,7 +122,10 @@ export async function* streamBackfill(
         `COPY (${stmts.select}) TO STDOUT`,
         new TsvParser(),
         cols.map(col => {
-          const parser = types.getTypeParser(tableSpec.columns[col].typeOID);
+          const spec = tableSpec.columns[col];
+          // Domain values arrive in their base type's text representation, so
+          // parse using the resolved base type OID when present.
+          const parser = types.getTypeParser(spec.baseTypeOID ?? spec.typeOID);
           return (text: string) => parser(text) as JSONValue;
         }),
         flushThresholdBytes,

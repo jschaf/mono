@@ -57,26 +57,64 @@ export async function getServerSchema<S extends Schema>(
     ',',
   );
   const query = sql`
+      WITH RECURSIVE domain_base_type AS (
+        -- Maps every pg_type oid to the oid, name, and class of the base type
+        -- it ultimately resolves to. Non-domain types map to themselves;
+        -- domain types (typtype = 'd') recurse through pg_type.typbasetype
+        -- until a non-domain base type is reached, so DOMAIN columns are
+        -- reported with their underlying base type.
+        SELECT
+          oid,
+          oid AS "baseOID",
+          typname AS "baseType",
+          typtype AS "baseTypeClass"
+        FROM pg_catalog.pg_type
+        WHERE typtype <> 'd'
+
+        UNION ALL
+
+        SELECT
+          domain_type.oid,
+          domain_base_type."baseOID",
+          domain_base_type."baseType",
+          domain_base_type."baseTypeClass"
+        FROM pg_catalog.pg_type AS domain_type
+        JOIN domain_base_type ON domain_base_type.oid = domain_type.typbasetype
+        WHERE domain_type.typtype = 'd'
+      )
       SELECT
           c.table_schema::text AS schema,
           c.table_name::text AS table,
           c.column_name::text AS column,
-          c.data_type::text AS "dataType",
+          -- information_schema already resolves a column's scalar domain to its
+          -- base type (data_type/udt_name report the base). The only case it
+          -- leaves unresolved is a domain over a domain, where t itself is still
+          -- a domain (typtype = 'd'); resolve that via the recursive CTE. All
+          -- other columns keep their original information_schema output.
+          CASE WHEN t.typtype = 'd' THEN resolved_t."baseType"::text ELSE c.data_type::text END AS "dataType",
           c.character_maximum_length AS length,
           c.numeric_precision AS precision,
           c.numeric_scale AS scale,
-          t.typtype::text AS typtype,
-          t.typname::text AS typename,
-          CASE WHEN t.typelem <> 0 THEN et.typtype::text ELSE NULL END AS "elemTyptype",
-          CASE WHEN t.typelem <> 0 THEN et.typname::text ELSE NULL END AS "elemTypname"
+          CASE WHEN t.typtype = 'd' THEN resolved_t."baseTypeClass"::text ELSE t.typtype::text END AS typtype,
+          CASE WHEN t.typtype = 'd' THEN resolved_t."baseType"::text ELSE t.typname::text END AS typename,
+          CASE WHEN t.typelem <> 0
+               THEN (CASE WHEN et.typtype = 'd' THEN resolved_et."baseTypeClass" ELSE et.typtype END)::text
+               ELSE NULL END AS "elemTyptype",
+          CASE WHEN t.typelem <> 0
+               THEN (CASE WHEN et.typtype = 'd' THEN resolved_et."baseType" ELSE et.typname END)::text
+               ELSE NULL END AS "elemTypname"
       FROM
           information_schema.columns c
       JOIN
-          pg_catalog.pg_type t ON c.udt_name = t.typname
+          pg_catalog.pg_namespace n ON c.udt_schema = n.nspname
+      JOIN
+          pg_catalog.pg_type t ON c.udt_name = t.typname AND t.typnamespace = n.oid
       LEFT JOIN
           pg_catalog.pg_type et ON t.typelem = et.oid
       JOIN
-          pg_catalog.pg_namespace n ON t.typnamespace = n.oid
+          domain_base_type AS resolved_t ON resolved_t.oid = t.oid
+      LEFT JOIN
+          domain_base_type AS resolved_et ON resolved_et.oid = et.oid
       WHERE
           (c.table_schema, c.table_name) IN (${inClause})
     `;

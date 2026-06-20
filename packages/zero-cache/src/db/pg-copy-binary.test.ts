@@ -7,6 +7,7 @@ import {
   decodeTimeTZ,
   decodeTimestamp,
   decodeUUID,
+  hasBinaryDecoder,
   makeBinaryDecoder,
 } from './pg-copy-binary.ts';
 
@@ -502,6 +503,75 @@ describe('makeBinaryDecoder', () => {
     ).toThrow('No binary decoder for type OID 99999');
   });
 
+  // Domain types have a column type OID that is not directly decodable; they
+  // are sent over the wire using their base type's format. The spec carries
+  // the resolved base type OID, which the decoder must use.
+  test('domain over int4 decodes via base type OID', () => {
+    const decode = makeBinaryDecoder({
+      typeOID: 99999, // domain OID — not in KNOWN_BINARY_OIDS
+      baseTypeOID: 23, // INT4
+      dataType: 'int4',
+    });
+    const buf = Buffer.alloc(4);
+    buf.writeInt32BE(2_000_000);
+    expect(decode(buf)).toBe(2_000_000);
+  });
+
+  test('domain over text decodes via base type OID', () => {
+    const decode = makeBinaryDecoder({
+      typeOID: 99999,
+      baseTypeOID: 25, // TEXT
+      dataType: 'text',
+    });
+    expect(decode(Buffer.from('hello world'))).toBe('hello world');
+  });
+
+  test('domain whose base type is also unknown throws', () => {
+    expect(() =>
+      makeBinaryDecoder({typeOID: 99999, baseTypeOID: 88888, dataType: 'x'}),
+    ).toThrow('No binary decoder for type OID 88888');
+  });
+});
+
+describe('hasBinaryDecoder', () => {
+  test('known base type', () => {
+    expect(hasBinaryDecoder({typeOID: 23, dataType: 'int4'})).toBe(true);
+  });
+
+  test('unknown type without base', () => {
+    expect(hasBinaryDecoder({typeOID: 99999, dataType: 'mydomain'})).toBe(
+      false,
+    );
+  });
+
+  test('domain resolving to a known base type', () => {
+    expect(
+      hasBinaryDecoder({typeOID: 99999, baseTypeOID: 23, dataType: 'int4'}),
+    ).toBe(true);
+  });
+
+  test('domain resolving to an unknown base type', () => {
+    expect(
+      hasBinaryDecoder({typeOID: 99999, baseTypeOID: 88888, dataType: 'x'}),
+    ).toBe(false);
+  });
+
+  test('enum is always decodable', () => {
+    expect(
+      hasBinaryDecoder({typeOID: 99999, dataType: 'my_enum', pgTypeClass: 'e'}),
+    ).toBe(true);
+  });
+
+  test('array is always decodable', () => {
+    expect(
+      hasBinaryDecoder({
+        typeOID: 1007,
+        dataType: 'int4[]',
+        elemPgTypeClass: 'b',
+      }),
+    ).toBe(true);
+  });
+
   test('array decoder (int[])', () => {
     const decode = makeBinaryDecoder({
       typeOID: 1007,
@@ -540,6 +610,38 @@ describe('makeBinaryDecoder', () => {
 
     const result = decode(buf);
     expect(result).toBe('[10,20,30]');
+  });
+
+  test('array-of-domain decoder resolves element via elemBaseTypeOID', () => {
+    // The wire embeds the element domain's OID (99999, unknown), but the spec
+    // carries the resolved base element OID (INT4), so elements decode as ints.
+    const decode = makeBinaryDecoder({
+      typeOID: 88888, // unknown array-of-domain type OID
+      dataType: 'int4[]',
+      elemPgTypeClass: 'b',
+      elemBaseTypeOID: 23, // INT4
+    });
+
+    const buf = Buffer.alloc(4 + 4 + 4 + 4 + 4 + 3 * (4 + 4));
+    let offset = 0;
+    buf.writeInt32BE(1, offset);
+    offset += 4; // ndim = 1
+    buf.writeInt32BE(0, offset);
+    offset += 4; // flags = 0
+    buf.writeInt32BE(99999, offset);
+    offset += 4; // elem_oid = domain OID (unknown)
+    buf.writeInt32BE(3, offset);
+    offset += 4; // dim size = 3
+    buf.writeInt32BE(1, offset);
+    offset += 4; // lower bound = 1
+    for (const val of [10, 20, 30]) {
+      buf.writeInt32BE(4, offset);
+      offset += 4;
+      buf.writeInt32BE(val, offset);
+      offset += 4;
+    }
+
+    expect(decode(buf)).toBe('[10,20,30]');
   });
 
   test('array decoder (empty array)', () => {

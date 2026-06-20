@@ -1059,7 +1059,9 @@ async function copyText(
   lc.info?.(`Starting text copy stream of ${tableName}:`, select);
   const pgParsers = await getTypeParsers(dbClient, {returnJsonAsString: true});
   const parsers = columnSpecs.map(c => {
-    const pgParse = pgParsers.getTypeParser(c.typeOID);
+    // Domain values arrive in their base type's text representation, so parse
+    // using the resolved base type OID when present.
+    const pgParse = pgParsers.getTypeParser(c.baseTypeOID ?? c.typeOID);
     return (val: string) =>
       liteValue(
         pgParse(val) as PostgresValueType,

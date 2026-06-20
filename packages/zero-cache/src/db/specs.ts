@@ -41,6 +41,19 @@ export type ColumnSpec = Readonly<v.Infer<typeof columnSpec>>;
 
 const publishedColumnSpec = columnSpec.extend({
   typeOID: v.number(),
+
+  // For domain types, the OID of the underlying base type that the domain
+  // ultimately resolves to (following the `pg_type.typbasetype` chain). For
+  // non-domain types this is absent, and consumers should fall back to
+  // `typeOID`. Decoders and type parsers must key off the base type because
+  // Postgres sends domain values using their base type's wire format.
+  baseTypeOID: v.number().optional(),
+
+  // For array columns whose element type is a domain, the OID of the base
+  // type that the element domain resolves to. Absent when the element is not
+  // a domain. The binary array decoder needs this because Postgres embeds the
+  // element domain's OID (not the base type's) in the array wire format.
+  elemBaseTypeOID: v.number().optional(),
 });
 
 export const liteTableSpec = v.object({

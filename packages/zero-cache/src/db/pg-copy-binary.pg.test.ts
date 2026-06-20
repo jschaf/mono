@@ -2,6 +2,7 @@ import {Writable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {beforeEach, describe, expect} from 'vitest';
 import {stringify} from '../../../shared/src/bigint-json.ts';
+import {getPublicationInfo} from '../services/change-source/pg/schema/published.ts';
 import {type PgTest, test} from '../test/db.ts';
 import {
   JSON_STRINGIFIED,
@@ -83,6 +84,8 @@ describe('pg-copy-binary', () => {
       dataType: string;
       pgTypeClass?: string | undefined;
       elemPgTypeClass?: string | null | undefined;
+      baseTypeOID?: number | undefined;
+      elemBaseTypeOID?: number | undefined;
     }[],
   ): Promise<LiteValueType[]> {
     type Spec = Parameters<typeof makeBinaryDecoder>[0];
@@ -626,5 +629,32 @@ describe('pg-copy-binary', () => {
     const textResult = await copyText('mixed_known_unknown', cols);
     const binaryResult = await copyBinary('mixed_known_unknown', cols);
     expect(binaryResult).toEqual(textResult);
+  });
+
+  test('domain and array-of-domain columns decode via base type', async () => {
+    // A DOMAIN column and an array-of-DOMAIN column must decode using the
+    // base type. The published spec carries baseTypeOID (scalar domains) and
+    // elemBaseTypeOID (array element domains); the binary decoders rely on
+    // them because Postgres embeds the domain's OID in the wire format.
+    await sql.unsafe(`
+      CREATE DOMAIN uint AS int4 CHECK (VALUE >= 0);
+      CREATE TABLE dom_arr (
+        id int4 PRIMARY KEY,
+        cnt uint,
+        counts uint[]
+      );
+      CREATE PUBLICATION dom_pub FOR TABLE dom_arr;`);
+    await sql`INSERT INTO dom_arr VALUES (1, 5, '{1,2,3}')`;
+
+    const info = await getPublicationInfo(sql, ['dom_pub']);
+    const specCols = info.tables[0].columns;
+    const columns = ['id', 'cnt', 'counts'].map(name => ({
+      name,
+      ...specCols[name],
+    }));
+
+    const binaryResult = await copyBinary('dom_arr', columns);
+    // cnt (domain over int4) -> number 5; counts (uint[]) -> [1,2,3].
+    expect(binaryResult).toEqual([1, 5, '[1,2,3]']);
   });
 });

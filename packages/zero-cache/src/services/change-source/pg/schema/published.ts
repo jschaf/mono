@@ -5,6 +5,7 @@ import {BigIntJSON} from '../../../../../../shared/src/bigint-json.ts';
 import {equals} from '../../../../../../shared/src/set-utils.ts';
 import * as v from '../../../../../../shared/src/valita.ts';
 import {computeZqlSpecsFromLiteSpecs} from '../../../../db/lite-tables.ts';
+import {DOMAIN_BASE_TYPE_CTE} from '../../../../db/pg-domain-types.ts';
 import {
   mapPostgresToLite,
   mapPostgresToLiteIndex,
@@ -21,23 +22,29 @@ export function publishedSchemaQuery(publications: readonly string[]) {
   //   generated columns from the list.
   return (
     /*sql*/ `
-WITH published_columns AS (SELECT 
+WITH RECURSIVE ${DOMAIN_BASE_TYPE_CTE},
+
+published_columns AS (SELECT
   pc.oid::int8 AS "oid",
   nspname AS "schema",
   pc.relnamespace::int8 AS "schemaOID" ,
-  pc.relname AS "name", 
+  pc.relname AS "name",
   pc.relreplident AS "replicaIdentity",
-  attnum AS "pos", 
-  attname AS "col", 
-  pt.typname AS "type", 
-  atttypid::int8 AS "typeOID", 
-  pt.typtype,
-  elem_pt.typtype AS "elemTyptype",
-  NULLIF(atttypmod, -1) AS "maxLen", 
-  attndims "arrayDims", 
+  attnum AS "pos",
+  attname AS "col",
+  resolved_pt."baseType" AS "type",
+  resolved_elem_pt."baseType" AS "elemType",
+  atttypid::int8 AS "typeOID",
+  resolved_pt."baseOID"::int8 AS "baseTypeOID",
+  elem_pt.oid::int8 AS "elemTypeOID",
+  resolved_elem_pt."baseOID"::int8 AS "elemBaseTypeOID",
+  resolved_pt."baseTypeClass" AS typtype,
+  resolved_elem_pt."baseTypeClass" AS "elemTyptype",
+  NULLIF(atttypmod, -1) AS "maxLen",
+  attndims "arrayDims",
   attnotnull AS "notNull",
   pg_get_expr(pd.adbin, pd.adrelid) as "dflt",
-  NULLIF(ARRAY_POSITION(conkey, attnum), -1) AS "keyPos", 
+  NULLIF(ARRAY_POSITION(conkey, attnum), -1) AS "keyPos",
   pb.rowfilter as "rowFilter",
   pb.pubname as "publication"
 FROM pg_attribute
@@ -45,7 +52,9 @@ JOIN pg_class pc ON pc.oid = attrelid
 JOIN pg_namespace pns ON pns.oid = relnamespace
 JOIN pg_type pt ON atttypid = pt.oid
 LEFT JOIN pg_type elem_pt ON elem_pt.oid = pt.typelem
-JOIN pg_publication_tables as pb ON 
+JOIN domain_base_type AS resolved_pt ON resolved_pt.oid = pt.oid
+LEFT JOIN domain_base_type AS resolved_elem_pt ON resolved_elem_pt.oid = elem_pt.oid
+JOIN pg_publication_tables as pb ON
   pb.schemaname = nspname AND 
   pb.tablename = pc.relname AND
   attname = ANY(pb.attnames)
@@ -66,19 +75,31 @@ tables AS (SELECT json_build_object(
     col,
     jsonb_build_object(
       'pos', "pos",
-      'dataType', CASE WHEN "arrayDims" = 0 
-                       THEN "type" 
-                       ELSE substring("type" from 2) || repeat('[]', "arrayDims") END,
+      'dataType', CASE WHEN "arrayDims" = 0
+                       THEN "type"
+                       ELSE "elemType" || repeat('[]', "arrayDims") END,
       'pgTypeClass', "typtype",
       'elemPgTypeClass', "elemTyptype",
       'typeOID', "typeOID",
       -- https://stackoverflow.com/a/52376230
-      'characterMaximumLength', CASE WHEN "typeOID" = 1043 OR "typeOID" = 1042 
-                                     THEN "maxLen" - 4 
+      'characterMaximumLength', CASE WHEN "baseTypeOID" = 1043 OR "baseTypeOID" = 1042
+                                     THEN "maxLen" - 4
                                      ELSE "maxLen" END,
       'notNull', "notNull",
       'dflt', "dflt"
     )
+    -- Only domain columns carry a distinct base type; for everything else
+    -- baseTypeOID equals typeOID and is omitted so consumers fall back to
+    -- typeOID (see publishedColumnSpec).
+    || CASE WHEN "baseTypeOID" <> "typeOID"
+            THEN jsonb_build_object('baseTypeOID', "baseTypeOID")
+            ELSE '{}'::jsonb END
+    -- Likewise, only arrays whose element type is a domain carry a distinct
+    -- elemBaseTypeOID; it lets the binary array decoder resolve the element.
+    || CASE WHEN "elemBaseTypeOID" IS NOT NULL
+                 AND "elemBaseTypeOID" <> "elemTypeOID"
+            THEN jsonb_build_object('elemBaseTypeOID', "elemBaseTypeOID")
+            ELSE '{}'::jsonb END
   ),
   'primaryKey', ARRAY( SELECT json_object_keys(
     json_strip_nulls(

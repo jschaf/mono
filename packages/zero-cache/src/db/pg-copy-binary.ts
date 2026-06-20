@@ -191,7 +191,11 @@ export type BinaryDecoder = (buf: Buffer) => LiteValueType;
 type BinaryColumnSpec = Pick<
   ColumnSpec,
   'dataType' | 'pgTypeClass' | 'elemPgTypeClass'
-> & {typeOID: number};
+> & {
+  typeOID: number;
+  baseTypeOID?: number | undefined;
+  elemBaseTypeOID?: number | undefined;
+};
 
 const KNOWN_BINARY_OIDS = new Set([
   BOOL,
@@ -229,7 +233,9 @@ export function hasBinaryDecoder(spec: BinaryColumnSpec): boolean {
   if (spec.pgTypeClass === PostgresTypeClass.Enum) {
     return true; // Enums are sent as UTF-8 text in binary format
   }
-  return KNOWN_BINARY_OIDS.has(spec.typeOID);
+  // Domain types are sent using their base type's binary format, so decode
+  // based on the resolved base type OID when present.
+  return KNOWN_BINARY_OIDS.has(spec.baseTypeOID ?? spec.typeOID);
 }
 
 /** Decoder for columns cast to `::text` in the COPY SELECT. */
@@ -245,11 +251,17 @@ export const textCastDecoder: BinaryDecoder = buf => buf.toString('utf8');
  * {@link textCastDecoder}.
  */
 export function makeBinaryDecoder(spec: BinaryColumnSpec): BinaryDecoder {
-  const {typeOID, pgTypeClass, elemPgTypeClass} = spec;
+  const {pgTypeClass, elemPgTypeClass} = spec;
+  // Domain types are sent using their base type's binary format, so decode
+  // based on the resolved base type OID when present.
+  const typeOID = spec.baseTypeOID ?? spec.typeOID;
 
-  // Array types: elemPgTypeClass is non-null for arrays.
+  // Array types: elemPgTypeClass is non-null for arrays. When the element
+  // type is a domain, Postgres embeds the domain's OID in the array wire
+  // format; pass the resolved element base OID so elements decode correctly.
   if (elemPgTypeClass !== null && elemPgTypeClass !== undefined) {
-    return buf => decodeArray(buf);
+    const elemBaseTypeOID = spec.elemBaseTypeOID;
+    return buf => decodeArray(buf, elemBaseTypeOID);
   }
 
   // Enum types: binary representation is UTF-8 text.
@@ -504,14 +516,17 @@ function decodeNumericViaString(
  *
  * Result is JSON.stringify'd for storage in SQLite (matching text path behavior).
  */
-export function decodeArray(buf: Buffer): string {
+export function decodeArray(buf: Buffer, elemOidOverride?: number): string {
   let offset = 0;
 
   const ndim = buf.readInt32BE(offset);
   offset += 4;
   // skip flags (has-nulls)
   offset += 4;
-  const elemOid = buf.readInt32BE(offset);
+  // The wire format carries the element type OID, which for arrays of domains
+  // is the domain's own OID. Prefer the resolved base type OID when supplied
+  // so domain elements decode using their base type's format.
+  const elemOid = elemOidOverride ?? buf.readInt32BE(offset);
   offset += 4;
 
   if (ndim === 0) {

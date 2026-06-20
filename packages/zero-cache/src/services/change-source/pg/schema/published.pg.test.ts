@@ -319,6 +319,126 @@ describe('tables/published', () => {
     `);
   });
 
+  test('domain types resolve to their base type', async () => {
+    (
+      await runAndExpectIndexes(
+        `
+        CREATE SCHEMA test;
+        -- A domain over a base type, a domain over a domain (to exercise the
+        -- recursive base-type resolution), and a domain over text.
+        CREATE DOMAIN test.uint AS int4 CHECK (VALUE >= 0);
+        CREATE DOMAIN test.uint_alias AS test.uint;
+        CREATE DOMAIN test.email AS text;
+        CREATE TABLE test.things (
+          id int4 PRIMARY KEY,
+          count test.uint,
+          nested test.uint_alias,
+          email test.email,
+          counts test.uint[]
+        );
+        CREATE PUBLICATION zero_data FOR TABLE test.things;`,
+        {
+          publications: [
+            {
+              pubname: 'zero_data',
+              pubinsert: true,
+              pubupdate: true,
+              pubdelete: true,
+              pubtruncate: true,
+            },
+          ],
+          tables: [
+            {
+              oid: expect.any(Number),
+              schema: 'test',
+              schemaOID: expect.any(Number),
+              name: 'things',
+              replicaIdentity: 'd',
+              replicaIdentityColumns: ['id'],
+              columns: {
+                id: {
+                  pos: 1,
+                  dataType: 'int4',
+                  typeOID: 23,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  notNull: true,
+                  dflt: null,
+                },
+                // Domain over int4: dataType and pgTypeClass resolve to the
+                // base type, and baseTypeOID points at int4 (23). typeOID is
+                // the domain's own OID.
+                count: {
+                  pos: 2,
+                  dataType: 'int4',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: 23,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Domain over a domain: resolves all the way to int4.
+                nested: {
+                  pos: 3,
+                  dataType: 'int4',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: 23,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Domain over text resolves to text (25).
+                email: {
+                  pos: 4,
+                  dataType: 'text',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: 25,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Array of a domain: the element type resolves to int4, so the
+                // column reports int4[]. The array type itself is not a domain,
+                // so baseTypeOID is omitted (equals typeOID).
+                counts: {
+                  pos: 5,
+                  dataType: 'int4[]',
+                  typeOID: expect.any(Number),
+                  pgTypeClass: PostgresTypeClass.Base,
+                  elemPgTypeClass: PostgresTypeClass.Base,
+                  notNull: false,
+                  dflt: null,
+                },
+              },
+              primaryKey: ['id'],
+              publications: {['zero_data']: {rowFilter: null}},
+            },
+          ],
+        },
+      )
+    ).toMatchInlineSnapshot(`
+      "[
+        {
+          "schema": "test",
+          "tableName": "things",
+          "name": "things_pkey",
+          "unique": true,
+          "isPrimaryKey": true,
+          "isReplicaIdentity": false,
+          "isImmediate": true,
+          "columns": {
+            "id": "ASC"
+          }
+        }
+      ]"
+    `);
+    // The non-domain primary key column must NOT carry a baseTypeOID.
+    const info = await getPublicationInfo(db, ['zero_data']);
+    const cols = info.tables[0].columns;
+    expect('baseTypeOID' in cols.id).toBe(false);
+    expect(cols.count.baseTypeOID).toBe(23);
+    expect('baseTypeOID' in cols.counts).toBe(false);
+  });
+
   test('row filter', async () => {
     (
       await runAndExpectIndexes(

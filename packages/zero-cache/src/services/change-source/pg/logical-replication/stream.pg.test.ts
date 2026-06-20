@@ -248,6 +248,42 @@ describe('pg/logic-replication', {timeout: 30000}, () => {
     expect(await msgs.dequeue()).toMatchObject({tag: 'commit'});
   });
 
+  test('domain columns decode to their base type', async () => {
+    // DOMAIN columns are sent over logical replication using their base
+    // type's text representation, but the wire Relation message reports the
+    // domain's own OID. The parser must resolve the domain to its base type
+    // so that live-replicated values match those produced by initial sync.
+    await db.unsafe(`
+      CREATE DOMAIN uint AS int4 CHECK (VALUE >= 0);
+      CREATE DOMAIN nested_uint AS uint;
+      CREATE DOMAIN flag AS bool;
+      CREATE TABLE dom(
+        id TEXT CONSTRAINT dom_pk PRIMARY KEY,
+        cnt uint,
+        nested nested_uint,
+        ok flag
+      );
+      CREATE PUBLICATION dom_pub FOR TABLE dom;`);
+
+    const {messages} = await subscribe(lc, db, SLOT, ['dom_pub'], 0n);
+    const msgs = drainToQueue(messages);
+
+    await db.unsafe(
+      `INSERT INTO dom(id, cnt, nested, ok) VALUES ('a', 5, 7, true);`,
+    );
+
+    // Skip begin / type / relation messages; assert on the insert payload.
+    let insert = await msgs.dequeue();
+    while (insert.tag !== 'insert') {
+      insert = await msgs.dequeue();
+    }
+    expect(insert).toMatchObject({
+      tag: 'insert',
+      relation: {name: 'dom'},
+      new: {id: 'a', cnt: 5, nested: 7, ok: true},
+    });
+  });
+
   test('acks', async () => {
     const {messages, acks} = await subscribe(
       lc,
