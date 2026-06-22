@@ -1061,6 +1061,22 @@ export const zeroOptions = {
     ],
   },
 
+  singleProcess: {
+    type: v.boolean().default(false),
+    desc: [
+      'Run the entire zero-cache in a single Node process instead of a chain of',
+      'forked worker processes.',
+      '',
+      'This significantly reduces cold-start time by avoiding the redundant',
+      'per-process module loading of the multi-process fork chain, but runs all',
+      'view-syncers on a single event loop (i.e. without multi-core',
+      'parallelism). It is intended for local development and is {bold not}',
+      'recommended for production.',
+      '',
+      'May also be enabled via the ZERO_SINGLE_PROCESS environment variable.',
+    ],
+  },
+
   serverVersion: {
     type: v.string().optional(),
     desc: [`The version string outputted to logs when the server starts up.`],
