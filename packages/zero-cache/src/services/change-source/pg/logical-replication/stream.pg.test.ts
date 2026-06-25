@@ -257,11 +257,17 @@ describe('pg/logic-replication', {timeout: 30000}, () => {
       CREATE DOMAIN uint AS int4 CHECK (VALUE >= 0);
       CREATE DOMAIN nested_uint AS uint;
       CREATE DOMAIN flag AS bool;
+      CREATE DOMAIN uints AS uint[];
+      CREATE DOMAIN uints_alias AS uints;
       CREATE TABLE dom(
         id TEXT CONSTRAINT dom_pk PRIMARY KEY,
         cnt uint,
         nested nested_uint,
-        ok flag
+        ok flag,
+        counts uint[],
+        nested_counts nested_uint[],
+        domain_counts uints,
+        domain_counts_alias uints_alias
       );
       CREATE PUBLICATION dom_pub FOR TABLE dom;`);
 
@@ -269,7 +275,25 @@ describe('pg/logic-replication', {timeout: 30000}, () => {
     const msgs = drainToQueue(messages);
 
     await db.unsafe(
-      `INSERT INTO dom(id, cnt, nested, ok) VALUES ('a', 5, 7, true);`,
+      `INSERT INTO dom(
+        id,
+        cnt,
+        nested,
+        ok,
+        counts,
+        nested_counts,
+        domain_counts,
+        domain_counts_alias
+      ) VALUES (
+        'a',
+        5,
+        7,
+        true,
+        '{1,2,3}',
+        '{4,5,6}',
+        '{7,8,9}',
+        '{10,11,12}'
+      );`,
     );
 
     // Skip begin / type / relation messages; assert on the insert payload.
@@ -280,7 +304,16 @@ describe('pg/logic-replication', {timeout: 30000}, () => {
     expect(insert).toMatchObject({
       tag: 'insert',
       relation: {name: 'dom'},
-      new: {id: 'a', cnt: 5, nested: 7, ok: true},
+      new: {
+        id: 'a',
+        cnt: 5,
+        nested: 7,
+        ok: true,
+        counts: [1, 2, 3],
+        nested_counts: [4, 5, 6],
+        domain_counts: [7, 8, 9],
+        domain_counts_alias: [10, 11, 12],
+      },
     });
   });
 

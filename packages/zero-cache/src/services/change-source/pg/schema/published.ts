@@ -41,7 +41,11 @@ published_columns AS (SELECT
   resolved_pt."baseTypeClass" AS typtype,
   resolved_elem_pt."baseTypeClass" AS "elemTyptype",
   NULLIF(atttypmod, -1) AS "maxLen",
-  attndims "arrayDims",
+  COALESCE(
+    NULLIF(attndims, 0),
+    NULLIF(resolved_pt."baseTypeArrayDims", 0),
+    0
+  ) AS "arrayDims",
   attnotnull AS "notNull",
   pg_get_expr(pd.adbin, pd.adrelid) as "dflt",
   NULLIF(ARRAY_POSITION(conkey, attnum), -1) AS "keyPos",
@@ -51,8 +55,15 @@ FROM pg_attribute
 JOIN pg_class pc ON pc.oid = attrelid
 JOIN pg_namespace pns ON pns.oid = relnamespace
 JOIN pg_type pt ON atttypid = pt.oid
-LEFT JOIN pg_type elem_pt ON elem_pt.oid = pt.typelem
 JOIN domain_base_type AS resolved_pt ON resolved_pt.oid = pt.oid
+JOIN pg_type base_pt ON base_pt.oid = resolved_pt."baseOID"
+LEFT JOIN pg_type elem_pt ON elem_pt.oid = COALESCE(
+  NULLIF(pt.typelem, 0),
+  CASE WHEN resolved_pt."baseTypeArrayDims" > 0
+       THEN NULLIF(base_pt.typelem, 0)
+       ELSE NULL
+  END
+)
 LEFT JOIN domain_base_type AS resolved_elem_pt ON resolved_elem_pt.oid = elem_pt.oid
 JOIN pg_publication_tables as pb ON
   pb.schemaname = nspname AND 

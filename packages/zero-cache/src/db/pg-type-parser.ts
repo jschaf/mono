@@ -2,7 +2,7 @@ import {assert} from '../../../shared/src/asserts.ts';
 import {mapEntries} from '../../../shared/src/objects.ts';
 import {JSON, JSONB} from '../types/pg-types.ts';
 import type {PostgresDB} from '../types/pg.ts';
-import {getDomainBaseTypeOIDs} from './pg-domain-types.ts';
+import {getDomainTypeOIDMaps} from './pg-domain-types.ts';
 
 // Arbitrary array type to test if the PostgresDB client has fetched types.
 const INT4_ARRAY_TYPE = 1007;
@@ -71,7 +71,33 @@ export async function getTypeParsers(
   // headers and logical-replication Relation messages). postgres.js does not
   // register parsers for domains, so resolve each domain OID to its base
   // type's parser.
-  const domainBaseOIDs = await getDomainBaseTypeOIDs(db);
+  const {baseOIDs: domainBaseOIDs, arrayBaseOIDs: domainArrayBaseOIDs} =
+    await getDomainTypeOIDMaps(db);
+
+  function resolveParserOID(typeOID: number): number {
+    let oid = typeOID;
+    const seen = new Set<number>();
+    for (;;) {
+      if (seen.has(oid)) {
+        return oid;
+      }
+      seen.add(oid);
+
+      const baseArrayOID = domainArrayBaseOIDs.get(oid);
+      if (baseArrayOID !== undefined) {
+        oid = baseArrayOID;
+        continue;
+      }
+
+      const baseOID = domainBaseOIDs.get(oid);
+      if (baseOID !== undefined) {
+        oid = baseOID;
+        continue;
+      }
+
+      return oid;
+    }
+  }
 
   return {
     // A type OID for which a parser is not explicitly defined
@@ -81,16 +107,6 @@ export async function getTypeParsers(
     // This is also consistent with the `pg` library, in which the absence of a
     // TypeParser defaults to "noParse":
     // https://github.com/brianc/node-pg-types/blob/5b26b826466cff4a9092b8c9e31960fe293ef3d9/index.js#L15
-    getTypeParser: typeOID => {
-      const parser = parsers[typeOID];
-      if (parser) {
-        return parser;
-      }
-      const baseOID = domainBaseOIDs.get(typeOID);
-      if (baseOID !== undefined) {
-        return parsers[baseOID] ?? String;
-      }
-      return String;
-    },
+    getTypeParser: typeOID => parsers[resolveParserOID(typeOID)] ?? String,
   };
 }

@@ -329,12 +329,20 @@ describe('tables/published', () => {
         CREATE DOMAIN test.uint AS int4 CHECK (VALUE >= 0);
         CREATE DOMAIN test.uint_alias AS test.uint;
         CREATE DOMAIN test.email AS text;
+        CREATE DOMAIN test.uints AS test.uint[];
+        CREATE DOMAIN test.uints_alias AS test.uints;
+        CREATE DOMAIN test.ints AS int4[];
+        CREATE DOMAIN test.ints_alias AS test.ints;
         CREATE TABLE test.things (
           id int4 PRIMARY KEY,
           count test.uint,
           nested test.uint_alias,
           email test.email,
-          counts test.uint[]
+          counts test.uint[],
+          counts_domain test.uints,
+          counts_domain_alias test.uints_alias,
+          int_counts test.ints,
+          int_counts_alias test.ints_alias
         );
         CREATE PUBLICATION zero_data FOR TABLE test.things;`,
         {
@@ -405,6 +413,55 @@ describe('tables/published', () => {
                   typeOID: expect.any(Number),
                   pgTypeClass: PostgresTypeClass.Base,
                   elemPgTypeClass: PostgresTypeClass.Base,
+                  elemBaseTypeOID: 23,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Domain over an array of domains: resolves through both the
+                // domain wrapper and the element domain.
+                counts_domain: {
+                  pos: 6,
+                  dataType: 'int4[]',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: expect.any(Number),
+                  pgTypeClass: PostgresTypeClass.Base,
+                  elemPgTypeClass: PostgresTypeClass.Base,
+                  elemBaseTypeOID: 23,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Nested domain over an array of domains.
+                counts_domain_alias: {
+                  pos: 7,
+                  dataType: 'int4[]',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: expect.any(Number),
+                  pgTypeClass: PostgresTypeClass.Base,
+                  elemPgTypeClass: PostgresTypeClass.Base,
+                  elemBaseTypeOID: 23,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Domain over a built-in array: resolves to the array element
+                // type and carries the built-in array baseTypeOID.
+                int_counts: {
+                  pos: 8,
+                  dataType: 'int4[]',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: 1007,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  elemPgTypeClass: PostgresTypeClass.Base,
+                  notNull: false,
+                  dflt: null,
+                },
+                // Nested domain over a built-in array.
+                int_counts_alias: {
+                  pos: 9,
+                  dataType: 'int4[]',
+                  typeOID: expect.any(Number),
+                  baseTypeOID: 1007,
+                  pgTypeClass: PostgresTypeClass.Base,
+                  elemPgTypeClass: PostgresTypeClass.Base,
                   notNull: false,
                   dflt: null,
                 },
@@ -437,6 +494,11 @@ describe('tables/published', () => {
     expect('baseTypeOID' in cols.id).toBe(false);
     expect(cols.count.baseTypeOID).toBe(23);
     expect('baseTypeOID' in cols.counts).toBe(false);
+    expect(cols.counts.elemBaseTypeOID).toBe(23);
+    expect(cols.counts_domain.elemBaseTypeOID).toBe(23);
+    expect(cols.counts_domain_alias.elemBaseTypeOID).toBe(23);
+    expect('elemBaseTypeOID' in cols.int_counts).toBe(false);
+    expect('elemBaseTypeOID' in cols.int_counts_alias).toBe(false);
   });
 
   test('row filter', async () => {

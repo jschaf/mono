@@ -2,6 +2,7 @@ import {describe, expect, test} from 'vitest';
 import {testDBs} from '../../zero-cache/src/test/db.ts';
 import {createSchema} from '../../zero-schema/src/builder/schema-builder.ts';
 import {
+  json,
   number,
   string,
   table,
@@ -17,12 +18,21 @@ describe('getServerSchema with domain types', () => {
         CREATE DOMAIN uint AS int4 CHECK (VALUE >= 0);
         CREATE DOMAIN nested_uint AS uint;
         CREATE DOMAIN email AS varchar(20);
+        CREATE DOMAIN uints AS uint[];
+        CREATE DOMAIN uints_alias AS uints;
+        CREATE DOMAIN ints AS int4[];
+        CREATE DOMAIN ints_alias AS ints;
         CREATE TABLE thing (
           id text PRIMARY KEY,
           plain int4,
           cnt uint,
           nested nested_uint,
-          addr email
+          addr email,
+          counts uint[],
+          domain_counts uints,
+          domain_counts_alias uints_alias,
+          int_counts ints,
+          int_counts_alias ints_alias
         );
       `);
 
@@ -35,6 +45,11 @@ describe('getServerSchema with domain types', () => {
               cnt: number(),
               nested: number(),
               addr: string(),
+              counts: json(),
+              domain_counts: json(),
+              domain_counts_alias: json(),
+              int_counts: json(),
+              int_counts_alias: json(),
             })
             .primaryKey('id'),
         ],
@@ -61,6 +76,11 @@ describe('getServerSchema with domain types', () => {
         addr: {type: 'character varying(20)', isEnum: false, isArray: false},
         // Domain-over-domain is resolved via the recursive CTE.
         nested: {type: 'int4', isEnum: false, isArray: false},
+        counts: {type: 'int4', isEnum: false, isArray: true},
+        domain_counts: {type: 'int4', isEnum: false, isArray: true},
+        domain_counts_alias: {type: 'int4', isEnum: false, isArray: true},
+        int_counts: {type: 'int4', isEnum: false, isArray: true},
+        int_counts_alias: {type: 'int4', isEnum: false, isArray: true},
       });
     } finally {
       await testDBs.drop(db);

@@ -638,23 +638,38 @@ describe('pg-copy-binary', () => {
     // them because Postgres embeds the domain's OID in the wire format.
     await sql.unsafe(`
       CREATE DOMAIN uint AS int4 CHECK (VALUE >= 0);
+      CREATE DOMAIN uints AS uint[];
+      CREATE DOMAIN ints AS int4[];
       CREATE TABLE dom_arr (
         id int4 PRIMARY KEY,
         cnt uint,
-        counts uint[]
+        counts uint[],
+        domain_counts uints,
+        int_counts ints
       );
       CREATE PUBLICATION dom_pub FOR TABLE dom_arr;`);
-    await sql`INSERT INTO dom_arr VALUES (1, 5, '{1,2,3}')`;
+    await sql`INSERT INTO dom_arr VALUES (
+      1,
+      5,
+      '{1,2,3}',
+      '{4,5,6}',
+      '{7,8,9}'
+    )`;
 
     const info = await getPublicationInfo(sql, ['dom_pub']);
     const specCols = info.tables[0].columns;
-    const columns = ['id', 'cnt', 'counts'].map(name => ({
-      name,
-      ...specCols[name],
-    }));
+    const columns = ['id', 'cnt', 'counts', 'domain_counts', 'int_counts'].map(
+      name => ({
+        name,
+        ...specCols[name],
+      }),
+    );
+
+    expect(specCols.domain_counts.elemBaseTypeOID).toBe(23);
+    expect(specCols.int_counts.elemBaseTypeOID).toBeUndefined();
 
     const binaryResult = await copyBinary('dom_arr', columns);
-    // cnt (domain over int4) -> number 5; counts (uint[]) -> [1,2,3].
-    expect(binaryResult).toEqual([1, 5, '[1,2,3]']);
+    // cnt (domain over int4) -> number 5; array-valued domains -> JSON arrays.
+    expect(binaryResult).toEqual([1, 5, '[1,2,3]', '[4,5,6]', '[7,8,9]']);
   });
 });

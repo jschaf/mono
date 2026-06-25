@@ -2,6 +2,7 @@ import {assert} from '../../shared/src/asserts.ts';
 import type {Enum} from '../../shared/src/enum.ts';
 import {must} from '../../shared/src/must.ts';
 import {formatPg, sql} from '../../z2s/src/sql.ts';
+import {DOMAIN_BASE_TYPE_CTE} from '../../zero-cache/src/db/pg-domain-types.ts';
 import * as PostgresTypeClass from '../../zero-cache/src/db/postgres-type-class-enum.ts';
 import {dataTypeToZqlValueType} from '../../zero-cache/src/types/pg-data-type.ts';
 import type {Schema} from '../../zero-types/src/schema.ts';
@@ -57,31 +58,7 @@ export async function getServerSchema<S extends Schema>(
     ',',
   );
   const query = sql`
-      WITH RECURSIVE domain_base_type AS (
-        -- Maps every pg_type oid to the oid, name, and class of the base type
-        -- it ultimately resolves to. Non-domain types map to themselves;
-        -- domain types (typtype = 'd') recurse through pg_type.typbasetype
-        -- until a non-domain base type is reached, so DOMAIN columns are
-        -- reported with their underlying base type.
-        SELECT
-          oid,
-          oid AS "baseOID",
-          typname AS "baseType",
-          typtype AS "baseTypeClass"
-        FROM pg_catalog.pg_type
-        WHERE typtype <> 'd'
-
-        UNION ALL
-
-        SELECT
-          domain_type.oid,
-          domain_base_type."baseOID",
-          domain_base_type."baseType",
-          domain_base_type."baseTypeClass"
-        FROM pg_catalog.pg_type AS domain_type
-        JOIN domain_base_type ON domain_base_type.oid = domain_type.typbasetype
-        WHERE domain_type.typtype = 'd'
-      )
+      WITH RECURSIVE ${sql.__dangerous__rawValue(DOMAIN_BASE_TYPE_CTE)}
       SELECT
           c.table_schema::text AS schema,
           c.table_name::text AS table,
@@ -91,17 +68,23 @@ export async function getServerSchema<S extends Schema>(
           -- leaves unresolved is a domain over a domain, where t itself is still
           -- a domain (typtype = 'd'); resolve that via the recursive CTE. All
           -- other columns keep their original information_schema output.
-          CASE WHEN t.typtype = 'd' THEN resolved_t."baseType"::text ELSE c.data_type::text END AS "dataType",
+          CASE WHEN t.typtype = 'd'
+               THEN CASE WHEN resolved_t."baseTypeArrayDims" > 0
+                         THEN 'ARRAY'
+                         ELSE resolved_t."baseType"::text
+                    END
+               ELSE c.data_type::text
+          END AS "dataType",
           c.character_maximum_length AS length,
           c.numeric_precision AS precision,
           c.numeric_scale AS scale,
           CASE WHEN t.typtype = 'd' THEN resolved_t."baseTypeClass"::text ELSE t.typtype::text END AS typtype,
           CASE WHEN t.typtype = 'd' THEN resolved_t."baseType"::text ELSE t.typname::text END AS typename,
-          CASE WHEN t.typelem <> 0
-               THEN (CASE WHEN et.typtype = 'd' THEN resolved_et."baseTypeClass" ELSE et.typtype END)::text
+          CASE WHEN et.oid IS NOT NULL
+               THEN resolved_et."baseTypeClass"::text
                ELSE NULL END AS "elemTyptype",
-          CASE WHEN t.typelem <> 0
-               THEN (CASE WHEN et.typtype = 'd' THEN resolved_et."baseType" ELSE et.typname END)::text
+          CASE WHEN et.oid IS NOT NULL
+               THEN resolved_et."baseType"::text
                ELSE NULL END AS "elemTypname"
       FROM
           information_schema.columns c
@@ -109,10 +92,18 @@ export async function getServerSchema<S extends Schema>(
           pg_catalog.pg_namespace n ON c.udt_schema = n.nspname
       JOIN
           pg_catalog.pg_type t ON c.udt_name = t.typname AND t.typnamespace = n.oid
-      LEFT JOIN
-          pg_catalog.pg_type et ON t.typelem = et.oid
       JOIN
           domain_base_type AS resolved_t ON resolved_t.oid = t.oid
+      JOIN
+          pg_catalog.pg_type base_t ON base_t.oid = resolved_t."baseOID"
+      LEFT JOIN
+          pg_catalog.pg_type et ON et.oid = COALESCE(
+            NULLIF(t.typelem, 0),
+            CASE WHEN resolved_t."baseTypeArrayDims" > 0
+                 THEN NULLIF(base_t.typelem, 0)
+                 ELSE NULL
+            END
+          )
       LEFT JOIN
           domain_base_type AS resolved_et ON resolved_et.oid = et.oid
       WHERE
